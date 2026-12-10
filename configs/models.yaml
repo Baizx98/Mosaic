@@ -1,0 +1,114 @@
+# Verified real production model configurations from /Tan/model/*/config.json
+# Plus one explicitly marked parameterized tri-modal sensitivity configuration.
+
+models:
+  qwen3_30b_a3b:
+    display_name: "Qwen3-30B-A3B (Pure Full)"
+    arch_family: "pure_full"
+    source_config: "/Tan/model/Qwen3-30B-A3B/config.json"
+    verified: true
+    block_tokens: 256
+    num_layers: 48
+    num_full_layers: 48
+    num_swa_layers: 0
+    num_linear_layers: 0
+    # 48 * 2(K,V) * 4 kv_heads * 128 head_dim * 2B (bf16) = 98,304 B/tok = 96 KiB/tok
+    full_kv_bytes_per_token: 98304
+    swa_kv_bytes_per_token: 0
+    swa_window_tokens: 0
+    recurrent_state_bytes: 0
+    conv_state_bytes: 0
+    active_params_b: 3.0
+    hidden_size: 2048
+
+  qwen36_35b_a3b:
+    display_name: "Qwen3.6-35B-A3B (Full+Linear)"
+    arch_family: "full_linear"
+    source_config: "/Tan/model/Qwen3.6-35B-A3B/config.json"
+    verified: true
+    block_tokens: 256
+    num_layers: 40
+    num_full_layers: 10
+    num_swa_layers: 0
+    num_linear_layers: 30
+    # Full: 10 * 2(K,V) * 2 kv_heads * 256 head_dim * 2B (bf16) = 20,480 B/tok = 20 KiB/tok
+    full_kv_bytes_per_token: 20480
+    swa_kv_bytes_per_token: 0
+    swa_window_tokens: 0
+    # Recurrent S (fp32): 30 * 32 v_heads * 128 k_dim * 128 v_dim * 4B = 62,914,560 B (60.0 MiB)
+    recurrent_state_bytes: 62914560
+    # ShortConv (bf16): 30 * (16*128 + 16*128 + 32*128) * (4 - 1) * 2B = 1,474,560 B (1.40625 MiB)
+    conv_state_bytes: 1474560
+    active_params_b: 3.0
+    hidden_size: 2048
+
+  gemma4_26b_a4b:
+    display_name: "Gemma-4-26B-A4B (Full+SWA)"
+    arch_family: "full_swa"
+    source_config: "/Tan/model/gemma-4-26B-A4B-it/config.json"
+    verified: true
+    block_tokens: 256
+    num_layers: 30
+    num_full_layers: 5
+    num_swa_layers: 25
+    num_linear_layers: 0
+    # Full (attention_k_eq_v=true): 5 * 1(K=V) * 2 kv_heads * 512 global_head_dim * 2B = 10,240 B/tok = 10 KiB/tok
+    full_kv_bytes_per_token: 10240
+    # SWA: 25 * 2(K,V) * 8 kv_heads * 256 head_dim * 2B = 204,800 B/tok = 200 KiB/tok
+    swa_kv_bytes_per_token: 204800
+    swa_window_tokens: 1024
+    recurrent_state_bytes: 0
+    conv_state_bytes: 0
+    active_params_b: 4.0
+    hidden_size: 2816
+
+  trimodal_hybrid_35b:
+    display_name: "TriModal-35B (Full+SWA+Linear, Param)"
+    arch_family: "full_swa_linear"
+    source_config: "parameterized_sensitivity_model"
+    verified: false
+    block_tokens: 256
+    num_layers: 40
+    num_full_layers: 5
+    num_swa_layers: 15
+    num_linear_layers: 20
+    # Parameterized sensitivity: 5 Full (10 KiB/tok) + 15 SWA (120 KiB/tok, W=1024) + 20 Linear (40.94 MiB/ckpt)
+    full_kv_bytes_per_token: 10240
+    swa_kv_bytes_per_token: 122880
+    swa_window_tokens: 1024
+    recurrent_state_bytes: 41943040
+    conv_state_bytes: 983040
+    active_params_b: 3.5
+    hidden_size: 2048
+
+workloads:
+  agent_coding:
+    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_coding.jsonl"
+    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_coding.json"
+    label: "Agent-Coding"
+    window_seconds: 21600.0
+  agent_subagent:
+    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_subagent.jsonl"
+    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_subagent.json"
+    label: "Agent-Subagent"
+    window_seconds: 21600.0
+  agent_chat_mixed:
+    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_chat_mixed.jsonl"
+    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_chat_mixed.json"
+    label: "Agent+Chat-Mixed"
+    window_seconds: 21600.0
+  agent_chat_balanced:
+    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_chat_balanced.jsonl"
+    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_chat_balanced.json"
+    label: "Agent+Chat-Bal"
+    window_seconds: 21600.0
+  agent_calib:
+    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_calib.jsonl"
+    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_calib.json"
+    label: "Agent-Calib"
+    window_seconds: 21600.0
+  agent_blind_holdout:
+    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_blind_holdout.jsonl"
+    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_blind_holdout.json"
+    label: "Agent-Holdout"
+    window_seconds: 21600.0

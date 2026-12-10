@@ -1,0 +1,5 @@
+workload,full_all_p50,full_all_p90,full_high_reuse_p50,full_high_reuse_p90,full_med_reuse_p50,linear_chain_p50,linear_chain_p90,linear_branch_p50,linear_branch_p90,within_branch_full_vs_ckpt_p50,within_branch_full_vs_ckpt_p90,mixed_64obj_p10_p90_spread_median,full_only_64obj_p10_p90_spread_median,ckpt_only_64obj_p10_p90_spread_median,session_grouped_64obj_p10_p90_spread_median
+agent_coding,214.5,4219.34,964.46,5819.7,63.44,10.53,44.97,17.28,344.57,0.0,378.57,366.19,353.87,76.2,46.84
+agent_subagent,125.01,3249.35,684.67,5519.56,51.83,7.68,48.97,10.01,356.19,0.0,158.93,147.98,137.33,114.41,23.42
+agent_chat_mixed,255.31,4841.58,1220.17,7876.39,503.16,103.51,1115.59,42.88,1265.32,0.0,1028.65,488.47,448.93,334.57,0.0
+agent_chat_balanced,255.39,4162.39,1618.97,9215.69,882.71,213.56,1620.89,213.2,3655.25,0.0,1695.82,697.41,656.95,1008.98,0.0
