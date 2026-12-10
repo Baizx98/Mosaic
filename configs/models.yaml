@@ -83,32 +83,32 @@ models:
 
 workloads:
   agent_coding:
-    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_coding.jsonl"
-    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_coding.json"
+    path: "datasets/workloads/agent_coding.jsonl"
+    manifest: "datasets/manifests/agent_coding.json"
     label: "Agent-Coding"
     window_seconds: 21600.0
   agent_subagent:
-    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_subagent.jsonl"
-    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_subagent.json"
+    path: "datasets/workloads/agent_subagent.jsonl"
+    manifest: "datasets/manifests/agent_subagent.json"
     label: "Agent-Subagent"
     window_seconds: 21600.0
   agent_chat_mixed:
-    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_chat_mixed.jsonl"
-    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_chat_mixed.json"
+    path: "datasets/workloads/agent_chat_mixed.jsonl"
+    manifest: "datasets/manifests/agent_chat_mixed.json"
     label: "Agent+Chat-Mixed"
     window_seconds: 21600.0
   agent_chat_balanced:
-    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_chat_balanced.jsonl"
-    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_chat_balanced.json"
+    path: "datasets/workloads/agent_chat_balanced.jsonl"
+    manifest: "datasets/manifests/agent_chat_balanced.json"
     label: "Agent+Chat-Bal"
     window_seconds: 21600.0
   agent_calib:
-    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_calib.jsonl"
-    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_calib.json"
+    path: "datasets/workloads/agent_calib.jsonl"
+    manifest: "datasets/manifests/agent_calib.json"
     label: "Agent-Calib"
     window_seconds: 21600.0
   agent_blind_holdout:
-    path: "/home10T/bzx/workspace/Everglint/datasets/workloads/agent_blind_holdout.jsonl"
-    manifest: "/home10T/bzx/workspace/Everglint/datasets/manifests/agent_blind_holdout.json"
+    path: "datasets/workloads/agent_blind_holdout.jsonl"
+    manifest: "datasets/manifests/agent_blind_holdout.json"
     label: "Agent-Holdout"
     window_seconds: 21600.0

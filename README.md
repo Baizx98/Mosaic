@@ -4,15 +4,17 @@
 
 项目以产出**中英双语学术论文**为主目标，配套维护**中文技术报告（Markdown + PDF）**。总体研究探索方案保存在 [`tmp/HybridAttention_SSD_Endurance_Research_Plan.md`](tmp/HybridAttention_SSD_Endurance_Research_Plan.md)，项目约束见 [`AGENTS.md`](AGENTS.md)。
 
-## 仓库目录结构（第一阶段精简版，对标 Everglint）
+## 仓库目录结构
 
 ```text
 Mosaic/
-├── AGENTS.md                 # 开发、实验、评估、论文与归档约束
+├── AGENTS.md                 # 开发、独立性、实验、评估、论文与归档约束
 ├── README.md                 # 项目总览与目录导航
-├── configs/                  # 模型、负载、SSD 与策略配置（YAML/JSON）
-├── scripts/                  # 数据处理、实验编排、绘图、表格导出与一致性检查脚本
-├── src/                      # 核心仿真器与系统原型代码（阶段 C–E 逐步演进）
+├── simulators/MQSim/         # 独立固定的 MQSim 物理 SSD 子模块（feat/trim-support@b8a1dff）
+├── datasets/                 # 本项目私有加工负载（workloads/ 忽略，manifests/ 入库；原始语料只读引用 /Tan/dataset）
+├── configs/                  # 模型、负载、SSD 与策略配置（YAML/JSON/XML）
+├── scripts/                  # 负载构建（build_workloads.py）、实验编排、绘图与一致性检查脚本
+├── src/                      # 核心仿真器与系统原型代码（src/mosaic/）
 ├── results/                  # 轻量汇总指标表与图表（runs/ 与原始大数据由 Git 忽略）
 ├── docs/                     # 阶段 A–E 正式研究报告、方法/假设说明
 │   ├── README.md             # 交付物清单与阶段追踪

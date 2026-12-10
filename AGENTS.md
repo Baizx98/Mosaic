@@ -8,8 +8,13 @@
 - `paper/`：**核心产出（优先）**，存放中英双语主论文（`main-en.tex` / `main-zh.tex`、`references.bib`、自动导出表格 `generated/`、出版级图表 `figures/` 及编译 PDF）。
 - `docs/`：正式阶段性研究报告（阶段 A–E 调研、动机、上界、方案与复现/假设说明）及 `docs/tech_report/` 中文技术报告（`.md` + `.pdf`）。
 - `tmp/`：各类研究方案、handoff、审稿 review 报告与过程草稿（保留版本追溯，不污染根目录）。
-- `configs/`、`scripts/`、`src/`、`results/`：对齐 Everglint 架构，分别承载实验配置、脚本、核心仿真/原型代码及轻量汇总结果与图表。
-- `runs/`、`datasets/raw/`、`datasets/processed/`、`paper/build/`、大体积 trace/权重/日志不进 Git；`/Tan` 仅用于模型与公共数据集，工作文件与输出置于 `/home10T/bzx`。
+- `configs/`、`scripts/`、`src/`、`results/`、`simulators/`：项目完全自包含独立维护，分别承载实验配置、脚本、核心仿真/原型代码、轻量汇总结果及独立子模块模拟器（如 `simulators/MQSim`）。
+- **项目独立性与数据边界（严格遵守）**：
+  - 公共原始模型与公共数据集统一存放并只读引用 `/Tan`（如 `/Tan/model`、`/Tan/dataset`）；
+  - 本项目私有加工数据集与 manifest 存放在本仓库 `datasets/` 下（大体积 `.jsonl` 走 `.gitignore`，轻量 `datasets/manifests/` 入库）；
+  - **严禁直接引用或复用其他并行研究项目的代码、二进制或私有数据**；
+  - **后续所有实验基线仅选用公开发表的外部学术/开源工作（如 Marconi、HiState、Gandalf、PrefixChain、SARIA、LifeKV、vLLM/SGLang 等），不将组内其他内部项目作为实验 baseline**。
+- `runs/`、`datasets/raw/`、`datasets/workloads/`、`datasets/processed/`、`paper/build/`、大体积 trace/权重/日志不进 Git；工作文件与输出置于 `/home10T/bzx/workspace/Mosaic`。
 
 ## 评估与实验约束
 

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "agent_calib",
+  "description": "Mosaic Calibration Split (40 disjoint Weka + 250 ServeGen, 6h)",
+  "format": "mosaic-prefix-jsonl-v1",
+  "tokens_per_block": 256,
+  "window_seconds": 21600.0,
+  "seed": 1001,
+  "sha256": "e7969e3794114c0f40b2bcdd49110c4425bd283bc06354981fddf033948b3317",
+  "stats": {
+    "requests": 2029,
+    "agent_requests": 2029,
+    "chat_requests": 0,
+    "total_block_accesses": 1104788,
+    "agent_block_accesses": 1104788,
+    "chat_block_accesses": 0,
+    "unique_blocks": 36011,
+    "avg_reuse_factor": 30.679,
+    "weka_sessions": 40,
+    "chat_conversations": 0
+  },
+  "sources": {
+    "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl",
+    "servegen": null
+  }
+}

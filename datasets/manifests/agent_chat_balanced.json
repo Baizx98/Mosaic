@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "agent_chat_balanced",
+  "description": "Mosaic Workload 4: Balanced Agent + Chat (8 Weka + 1,333 ServeGen, 6h)",
+  "format": "mosaic-prefix-jsonl-v1",
+  "tokens_per_block": 256,
+  "window_seconds": 21600.0,
+  "seed": 2004,
+  "sha256": "ae5efc3477b67a82ce3ab090770908b0ede38bbd3032402359a7c9e96a1d93c1",
+  "stats": {
+    "requests": 1787,
+    "agent_requests": 339,
+    "chat_requests": 1448,
+    "total_block_accesses": 177417,
+    "agent_block_accesses": 163754,
+    "chat_block_accesses": 13663,
+    "unique_blocks": 13988,
+    "avg_reuse_factor": 12.684,
+    "weka_sessions": 8,
+    "chat_conversations": 416
+  },
+  "sources": {
+    "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl",
+    "servegen": "/Tan/dataset/servegen/d70c8b2d5bc45f4b60a146fbc43dc5523f871c8b/data/conversations/conversations_hashed.json"
+  }
+}

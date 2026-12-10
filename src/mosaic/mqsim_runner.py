@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 
 
-MQSIM_BIN = Path("/home10T/bzx/workspace/Everglint/simulators/MQSim/MQSim")
+MQSIM_BIN = Path(__file__).resolve().parents[2] / "simulators" / "MQSim" / "MQSim"
 BASE_TLC_SSD_XML = Path(__file__).resolve().parents[2] / "configs" / "ssd_tlc_multistream.xml"
 
 OP_CODES = {"WRITE": 0, "READ": 1, "TRIM": 2}

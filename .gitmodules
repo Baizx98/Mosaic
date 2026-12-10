@@ -1,0 +1,4 @@
+[submodule "simulators/MQSim"]
+	path = simulators/MQSim
+	url = https://github.com/Baizx98/MQSim.git
+	branch = feat/trim-support

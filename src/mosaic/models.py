@@ -94,17 +94,22 @@ class WorkloadSpec:
 
 
 def load_config(config_path: str | Path) -> tuple[dict[str, ModelSpec], dict[str, WorkloadSpec]]:
-    with open(config_path, "r", encoding="utf-8") as f:
+    cfg_path = Path(config_path).resolve()
+    repo_root = cfg_path.parent.parent
+    with open(cfg_path, "r", encoding="utf-8") as f:
         raw = yaml.safe_load(f)
     models = {
         name: ModelSpec(name=name, **cfg)
         for name, cfg in raw["models"].items()
     }
+    def _resolve(p: str) -> Path:
+        pp = Path(p)
+        return pp if pp.is_absolute() else (repo_root / pp)
     workloads = {
         name: WorkloadSpec(
             name=name,
-            path=Path(cfg["path"]),
-            manifest=Path(cfg["manifest"]),
+            path=_resolve(cfg["path"]),
+            manifest=_resolve(cfg["manifest"]),
             label=cfg["label"],
             window_seconds=float(cfg["window_seconds"]),
         )
