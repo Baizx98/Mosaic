@@ -8,8 +8,8 @@
 
 | 阶段 | 正式报告 | 规划路径 | 状态 |
 |---|---|---|---|
-| 阶段 A | 1. 研究现状与竞争工作报告 | `docs/phaseA_state_of_the_art.md` | 待开始 |
-| 阶段 B | 2. 负载表征与动机实验报告 | `docs/phaseB_motivation_study.md` | 待开始 |
+| 阶段 A | 1. 研究现状与竞争工作报告 | [`docs/phaseA_state_of_the_art.md`](phaseA_state_of_the_art.md) | 已完成 |
+| 阶段 B | 2. 负载表征与动机实验报告 | `docs/phaseB_motivation_study.md` | 进行中 |
 | 阶段 C | 3. 六层优化空间与上界分析报告 | `docs/phaseC_optimization_bounds.md` | 待开始 |
 | 阶段 D | 4. 候选技术方案与收敛建议 | `docs/phaseD_design_and_convergence.md` | 待开始 |
 | 阶段 E | 5. 端到端评估与中文技术报告 | `docs/tech_report/`（`.md` + `.pdf`） | 待开始 |
