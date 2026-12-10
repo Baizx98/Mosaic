@@ -1,0 +1,137 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{xeCJK}
+\usepackage{fontspec}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{caption}
+
+\setmainfont{DejaVu Serif}
+\setsansfont{DejaVu Sans}
+\setmonofont{DejaVu Sans Mono}
+\setCJKmainfont[AutoFakeBold=2.0]{Noto Sans CJK SC}
+\setCJKsansfont[AutoFakeBold=2.0]{Noto Sans CJK SC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black,
+  pdftitle={Mosaic 阶段性技术报告 v1}
+}
+
+\title{\textbf{Mosaic 阶段性技术报告（v1）}\\[4pt]\large 异构注意力状态多级存储与 SSD 耐久性系统探索}
+\author{Mosaic Research Project\\ \texttt{/home10T/bzx/workspace/Mosaic} (\texttt{main@da9e380})}
+\date{2026 年 12 月 10 日}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent 面向混合注意力大模型（Full Attention + Linear/SSM 及 Full Attention + SWA）在多轮对话与 Agentic 负载下的 HBM--DRAM--SSD 三级前缀缓存，本报告汇总阶段 A--D 的文献核验、真实模型状态剖析、四类生产轨迹表征、六层优化上界拆解、未修改 \texttt{MQSim} 物理 TLC SSD 仿真以及零重叠盲测结果。实证表明：未优化混合前缀缓存因\textbf{尾块哈希偏移}（Agent 命中 75\% 回退 1 块）与\textbf{历史 SWA 死重}（84\%--89\% 块永不进入未来恢复窗口），可使 SSD 写入反超纯 Full Attention 模型 2.2$\times$--2.8$\times$。我们将 Linear Checkpoint 与 SWA 尾部窗口统一抽象为\textbf{瞬态前沿状态（EFS）}，并基于 \texttt{MQSim} 实测发现清洁日志式单流 TLC 的剩余 WAF 已为 1.00$\times$--1.03$\times$（主动剪裁硬件 FDP 依赖）。所提出的纯软件三联机制 \textbf{Mosaic-Full} 在严格 100\% 精确恢复下，于零重叠盲测集实现 \texttt{Qwen3.6-35B} 真实物理 NAND DWPD 降低 \textbf{8.45$\times$--10.26$\times$}（块擦除降 14.6$\times$--20.6$\times$）、\texttt{Gemma-4-26B} 降低 \textbf{84.8$\times$--94.0$\times$}，并在紧 DRAM（8--16 GiB）下正面化解 Gandalf 的 15\%--22\% 孤儿 Full KV 断崖（命中率反超 +9.7 至 +14.5 pp）。
+\end{abstract}
+
+\section{研究背景、真实模型剖析与相关工作空白（阶段 A）}
+我们直接核验本地 \texttt{/Tan/model/*/config.json} 三款同量级（$\sim$30B MoE，3--4B 激活参数）生产模型，并交叉核验 Marconi（arXiv:2411.19379）、HiState（arXiv:2610.41508）、Gandalf（arXiv:2610.30791）、PrefixChain（arXiv:2611.40264）、SARIA（arXiv:2610.31169）、LifeKV（IISWC）与 DeepSeek-V4.1-Flash Bounded Replay。
+
+\begin{table}[htbp]
+\centering
+\caption{本地真实生产模型状态字节数与恢复语义对比（块粒度 $B=256$ tokens）}
+\small
+\begin{tabular}{llrrr}
+\toprule
+模型（真实 \texttt{config.json}） & 架构配比 & Full KV / tok & 非 Full 状态体量 & 等效 Full KV \\
+\midrule
+\texttt{Qwen3-30B-A3B}（对照） & 48 Full & 96 KiB & 0 & --- \\
+\texttt{Qwen3.6-35B-A3B} & 10 Full + 30 GDN & 20 KiB & 61.41 MiB / ckpt & 3,144 tok \\
+\texttt{Gemma-4-26B-A4B} & 5 Full + 25 SWA ($W{=}1024$) & 10 KiB & 200 KiB/tok (200 MiB/窗) & 20$\times$ 密度 \\
+\texttt{TriModal-35B}（敏感性） & 5 Full + 15 SWA + 20 Lin & 10 KiB & 120 KiB/tok + 40.94 MiB & 混合 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+现有最强工作形成明显断层：\textbf{HiState} 将历史 recurrent checkpoint 卸载至 SSD 却忽略 DWPD，引发写入风暴；\textbf{Gandalf} 按类型过滤 Linear 状态落盘却在紧 DRAM 下制造严重孤儿 Full KV，且未处理 SWA 历史死重；\textbf{PrefixChain} 与 \textbf{DeepSeek Bounded Replay} 均属有损近似；\textbf{SARIA/LifeKV/Everglint/PrefixCast} 仅面向纯 Full Attention。
+
+\section{负载表征与动机实验（阶段 B）}
+在 Weka Agentic Coding（9,085 请求）、Subagent（7,460 请求）、Agent+Chat-Mixed（10,454 请求）与 Chat-Balanced（5,131 请求）四类真实 6 小时轨迹上，表征实验揭示三项核心规律：
+\begin{enumerate}
+  \item \textbf{混合模型写入反超条件}：\texttt{Qwen3.6} 每 4 块 / 每 1 块 checkpoint 写入 3,444--10,003 GiB（Linear 占 78\%--92.5\%，反超纯 Full 2.77$\times$）；\texttt{Gemma-4} 全块去重写入 7,908--9,319 GiB（SWA 占 95.2\%，反超纯 Full 2.19$\times$），其中 83.7\%--88.9\% 的 SWA 块从未落入未来恢复窗口。
+  \item \textbf{尾块哈希偏移与封口边界}：Agentic 轨迹 74.7\%--75.7\% 的命中落在内部节点，其中 73.1\%--77.4\% 恰好回退 1 块（$L{-}1$）；尾块 $L$ checkpoint 永不复用率高达 78.7\%--79.8\%，前移 1 块至封口块 $L{-}1$ 后单点精确命中率立即跃升至 70.6\%--72.8\%，且 93.9\%--94.1\% 在 60 秒内终结全部有效寿命。
+  \item \textbf{EFS 同构抽象}：每轮中位增量 7--9 块大于 SWA 窗口 $W{=}4$ 块，相邻轮窗口重叠率仅 11.4\%--16.6\%，故 Linear Checkpoint 与 SWA 窗口同属大体积、轮次覆盖、与 Full KV 呈 AND 互补依赖的\textbf{瞬态前沿状态（EFS）}。
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{../../results/figures/fig_b1_write_breakdown.pdf}
+\caption{阶段 B 动机实验：四类真实负载下的异构状态逻辑 Host 写入分解与归一化写入强度。}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{../../results/figures/fig_b2_checkpoint_evolution_dram_absorption.pdf}
+\caption{阶段 B 动机实验：Per-Turn Recurrent Checkpoint 命运分类与 DRAM 吸收曲线。}
+\end{figure}
+
+\section{六层优化上界与真实 MQSim 物理 WAF 验证（阶段 C）}
+搭建三级（HBM 24G / DRAM 64G / SSD 448G）精确恢复仿真器并对六层空间进行独立、累积与真离线 SSD-Read Oracle 拆解，同时接入未修改 \texttt{MQSim}（224 GiB 全 TLC，OP=22.2\%，1:128 等比例几何，非重复单次 6h 回放）实测物理 WAF。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{../../results/figures/fig_c1_layer_waterfall.pdf}
+\caption{阶段 C 六层拆解：层 ①$\times$③ 强正协同及与真离线 SSD-Read Oracle 上界对比。}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{../../results/figures/fig_c3_mqsim_physical_waf.pdf}
+\caption{阶段 C 真实未修改 \texttt{MQSim} 全 TLC 稳态设备 WAF 与物理 NAND DWPD 验证。}
+\end{figure}
+
+\textbf{对层 ⑤（设备布局）的诚实实证裁决}：在清洁日志式顺序覆盖下，单流商用 TLC SSD 的实测设备 WAF 仅为 \textbf{1.004$\times$--1.031$\times$}；中段乱序主动 TRIM 在单流上打孔反而将 WAF 推高至 1.246$\times$，而开启 4 流 FDP 预占 Plane 开放前沿压缩 OP 甚至使 WAF 恶化至 1.434$\times$。遵循研究计划 §5.3 准则，本项目明确\textbf{放弃 FDP/ZNS 设备布局作为核心贡献}，聚焦纯软件、零硬件改造的层 ①+③+④ 协同方案。
+
+\section{Mosaic 机制对比、盲测与研究收敛（阶段 D）}
+针对阶段 C 发现的死会话从 DRAM 溢写问题，我们提出 \textbf{Mosaic-Full}：（1）每前缀树因果自适应封口边界与 SWA 前沿去重物化；（2）无 \texttt{affinity\_id} 依赖的前缀树祖先 DRAM 原地版本覆盖吸收；（3）拓扑存活感知（旁路死分支 + 冷树检测）与 No-Orphan 锚点共持久化 + 日志式 TLC 落盘。
+
+\begin{table}[htbp]
+\centering
+\caption{零重叠盲测集（\texttt{agent\_blind\_holdout}，80 Weka 会话）真实 \texttt{MQSim} 物理 TLC 评测（224 GiB 单流 TLC）}
+\small
+\begin{tabular}{llrrrrr}
+\toprule
+模型 & 策略 & 6h Host 写 (GiB) & Host DWPD & MQSim WAF & \textbf{NAND DWPD} & 精确命中率 \\
+\midrule
+\texttt{Qwen3.6-35B} & \texttt{Naive\_L0} & 4,969.1 & 88.73 & 1.020$\times$ & 90.50 & 92.6\% \\
+& \texttt{HiState\_Style} & 4,440.7 & 79.30 & 1.016$\times$ & 80.58 & 93.0\% \\
+& \texttt{SARIA\_Style} & 3,025.7 & 54.03 & 1.014$\times$ & 54.79 & 93.7\% \\
+& \textbf{\texttt{Mosaic-Full}} & \textbf{582.4} & \textbf{10.40} & \textbf{1.030$\times$} & \textbf{10.71 (8.45$\times\downarrow$)} & \textbf{93.9\%} \\
+& \textbf{\texttt{Mosaic-Eco}} & \textbf{485.8} & \textbf{8.67} & \textbf{1.017$\times$} & \textbf{8.82 (10.26$\times\downarrow$)} & 93.4\% \\
+\midrule
+\texttt{Gemma-4-26B} & \texttt{Naive\_L0} & 22,687.5 & 405.13 & 1.005$\times$ & 407.10 & 86.3\% \\
+& \textbf{\texttt{Mosaic-Full} (Exact)} & \textbf{268.7} & \textbf{4.80} & \textbf{1.000$\times$} & \textbf{4.80 (84.8$\times\downarrow$)} & \textbf{91.8\%} \\
+& \textbf{\texttt{Mosaic-Eco} (Exact)} & \textbf{242.6} & \textbf{4.33} & \textbf{1.000$\times$} & \textbf{4.33 (94.0$\times\downarrow$)} & \textbf{91.8\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{../../results/figures/fig_d2_gandalf_orphan_stress.pdf}
+\caption{阶段 D 紧 DRAM（8--16 GiB）压测：Gandalf 出现 15\%--22\% 孤儿 Full KV 断崖，而 Mosaic-Full 兼得更低写入与 +9.7--14.5 pp 更高精确命中率。}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.96\textwidth]{../../results/figures/fig_d3_holdout_and_mqsim_nand.pdf}
+\caption{阶段 D 零重叠盲测集全基线 Host DWPD 对比与真实 \texttt{MQSim} 物理 NAND DWPD 验证。}
+\end{figure}
+
+\section{阶段 E 推进建议（面向顶会中英双语论文）}
+\begin{itemize}
+  \item \textbf{主攻故事收敛}：以纯软件、零硬件依赖的 \textit{Recovery-Set-Aware Tiered Prefix Caching} 为核心，统一解决 Full+Linear、Full+SWA 与 Tri-Modal 混合模型的 SSD 耐久问题，瞄准 USENIX FAST / OSDI / SOSP / EuroSys。
+  \item \textbf{下一步实验闭环}：（1）利用本机 RTX A6000 / L40S 对 \texttt{Qwen3.6-35B-A3B} 与 \texttt{Gemma-4-26B-A4B} 做真实 Prefill/Replay 与 NVMe 加载时延标定，补齐端到端 TTFT（P50/P95/P99）；（2）在 SGLang Unified Radix Cache / vLLM Hybrid KV Manager 中实现轻量控制面原型；（3）在 \texttt{paper/} 正式推进中英双语学术论文撰写与自动化审计。
+\end{itemize}
+
+\end{document}
