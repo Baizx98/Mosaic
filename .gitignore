@@ -1,20 +1,21 @@
-# Python & virtual environments
-__pycache__/
-*.py[cod]
-*$py.class
+# Python & environments
 .venv/
 venv/
-env/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+__pycache__/
+*.py[cod]
 *.egg-info/
-dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 build/
+dist/
+.build/
 
-# Large data, traces, checkpoints, and raw runtime logs
-data/
-traces/
+# Large runtime outputs, raw datasets, traces, and model weights
+runs/
+datasets/raw/
+datasets/workloads/
+datasets/processed/
 *.parquet
 *.arrow
 *.bin
@@ -34,29 +35,24 @@ traces/
 *.log
 *.out
 *.err
-experiments/results/raw/
 
-# Notebooks & caches
+# Paper & LaTeX build artifacts
+paper/build/
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.toc
+docs/tech_report/build/
+
+# Notebooks, caches & OS/IDE
 .ipynb_checkpoints/
 .cache/
 .hf_cache/
-
-# LaTeX build artifacts
-*.aux
-*.bbl
-*.blg
-*.fdb_latexmk
-*.fls
-*.lof
-*.lot
-*.nav
-*.out
-*.snm
-*.synctex.gz
-*.toc
-*.xdv
-
-# OS & editors
 .DS_Store
 Thumbs.db
 .vscode/
