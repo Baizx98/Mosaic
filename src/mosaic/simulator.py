@@ -73,10 +73,14 @@ class SimConfig:
         "marconi_flops",
         "histate_offload",
         "mosaic_recovery_set",
+        "mosaic_liveness",
         "oracle_ssd_read",
     ] = "all"
     anchor_min_stride_blocks: int = 16
     full_kv_min_hits_for_ssd: int = 2
+    liveness_bypass_gap_s: float = 45.0
+    liveness_session_idle_s: float = 180.0
+    liveness_trunk_min_hits: int = 6
     proactive_trim: bool = False
     trim_on_eviction: bool = True
 
@@ -312,7 +316,12 @@ def run_simulation(
     node_access: list[int] = [0]
     node_child_cnt: list[int] = [0]
     node_affinity: list[int] = [-1]
+    node_root_hash: list[int] = [0]
     node_first_ts: list[float] = [0.0]
+    node_last_ts: list[float] = [0.0]
+    root_last_ts: dict[int, float] = defaultdict(float)
+    root_max_depth: dict[int, int] = defaultdict(int)
+    current_ts_s = 0.0
 
     # 3-tier caches: OrderedDict[ObjKey, int(size_bytes)] (LRU order: oldest at front)
     hbm: OrderedDict[ObjKey, int] = OrderedDict()
@@ -541,6 +550,50 @@ def run_simulation(
             #    reused/branching boundary (reused >= 2 or branch point) — never dump 1-touch dead SWA!
             if kind == KIND_SWA:
                 return node_access[nid] >= cfg.full_kv_min_hits_for_ssd or node_child_cnt[nid] >= 2
+        if pol == "mosaic_liveness":
+            # Causal Topology-Liveness + Joint Recovery-Set Admission (Zero Future Leakage!):
+            # Uses ONLY past/current prefix-tree timestamps & topology observed up to `current_ts_s`:
+            #   - Bypassed-branch detector: root is active recently, yet this node has been untouched
+            #     for > liveness_bypass_gap_s -> subagent/branch bypassed -> drop dead branch!
+            #   - Completed-session detector: root has been idle > liveness_session_idle_s AND node
+            #     is not a high-reuse shared trunk -> finished session aging out of DRAM -> drop!
+            #   - No-Orphan & Stride Coupling: when a living branch persists Full KV, guarantee at
+            #     least one SSD anchor spaced by >= anchor_min_stride_blocks (or branch fork).
+            rh = node_root_hash[nid]
+            r_idle = current_ts_s - root_last_ts.get(rh, current_ts_s)
+            n_idle = current_ts_s - node_last_ts[nid]
+            acc = node_access[nid]
+            is_branch = node_child_cnt[nid] >= 2
+            is_trunk = acc >= cfg.liveness_trunk_min_hits
+
+            # Causal bypass check: tree is actively advancing elsewhere, this branch is cold
+            is_bypassed = (r_idle < cfg.liveness_bypass_gap_s) and (n_idle > cfg.liveness_bypass_gap_s) and (not is_trunk)
+            if is_bypassed:
+                return False
+
+            # Causal completed-session check: whole tree went cold and node isn't a durable shared trunk
+            is_cold_finished = (r_idle > cfg.liveness_session_idle_s) and (not is_trunk) and (not is_branch)
+            if is_cold_finished:
+                return False
+
+            if kind == KIND_FULL:
+                return acc >= cfg.full_kv_min_hits_for_ssd or is_branch
+            if kind == KIND_CKPT:
+                # Only admit checkpoint if living/trunk/branch AND respects minimum replay stride
+                aff = node_affinity[nid]
+                last_ssd_d = aff_ssd_anchor_depth.get(aff, -10**9)
+                depth = node_depth[nid]
+                if is_branch and acc >= 2:
+                    return True
+                if (acc >= cfg.full_kv_min_hits_for_ssd or is_trunk) and (depth - last_ssd_d) >= cfg.anchor_min_stride_blocks:
+                    return True
+                # Guarantee at least ONE anchor for a deep living session that has NO SSD anchor yet (No-Orphan rule!)
+                if last_ssd_d < 0 and depth >= cfg.anchor_min_stride_blocks and (acc >= 2 or r_idle <= cfg.liveness_session_idle_s):
+                    return True
+                return False
+            if kind == KIND_SWA:
+                # Only persist SWA frontier blocks if living & reused/branching (never dump dead SWA leaves!)
+                return (acc >= cfg.full_kv_min_hits_for_ssd or is_branch) and (not is_bypassed) and (not is_cold_finished)
         return True
 
     def dram_insert(key: ObjKey, ts_ns: int, is_dirty: bool) -> None:
@@ -632,10 +685,14 @@ def run_simulation(
         current_req_idx = r.index
         ts_ns = r.timestamp_ns
         ts_s = r.timestamp_s
+        current_ts_s = ts_s
         h_ids = r.hash_ids
         n_blk = len(h_ids)
         aff = r.affinity_id
         root_h = h_ids[0] if n_blk > 0 else 0
+        root_last_ts[root_h] = ts_s
+        if n_blk > root_max_depth[root_h]:
+            root_max_depth[root_h] = n_blk
         total_served_tokens += n_blk * model.block_tokens
         total_no_cache_flops += model.prefill_flops_estimate(n_blk * model.block_tokens, 0)
 
@@ -738,6 +795,7 @@ def run_simulation(
             for idx_j in range(eff_hit):
                 nid = matched_path[idx_j]
                 node_access[nid] += 1
+                node_last_ts[nid] = ts_s
                 touch_for_recovery((KIND_FULL, nid), ts_ns)
             if model.has_linear:
                 touch_for_recovery((KIND_CKPT, matched_path[eff_hit - 1]), ts_ns)
@@ -756,12 +814,15 @@ def run_simulation(
             node_access.append(1)
             node_child_cnt.append(0)
             node_affinity.append(aff)
+            node_root_hash.append(root_h)
             node_first_ts.append(ts_s)
+            node_last_ts.append(ts_s)
             cur = nid
             full_path.append(nid)
-        # Also bump access count for matched-but-recomputed nodes (eff_hit .. ideal_lcp)
+        # Also bump access count & timestamp for matched-but-recomputed nodes (eff_hit .. ideal_lcp)
         for idx_j in range(eff_hit, ideal_lcp):
             node_access[matched_path[idx_j]] += 1
+            node_last_ts[matched_path[idx_j]] = ts_s
 
         # 5. Materialize newly computed Full KV blocks [eff_hit .. n_blk)
         for idx_j in range(eff_hit, n_blk):
