@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import yaml
 
@@ -57,6 +57,12 @@ class ModelSpec:
     def has_swa(self) -> bool:
         return self.num_swa_layers > 0 and self.swa_kv_bytes_per_block > 0
 
+    def with_block_tokens(self, block_tokens: int) -> "ModelSpec":
+        """Return a ModelSpec copy adjusted to a specific KV block granularity (e.g. 64 or 256)."""
+        if block_tokens == self.block_tokens:
+            return self
+        return replace(self, block_tokens=block_tokens)
+
     def prefill_flops_estimate(self, num_tokens: int, prefix_len_tokens: int) -> float:
         """Analytical prefill FLOPs for computing `num_tokens` starting after `prefix_len_tokens`.
 
@@ -91,6 +97,7 @@ class WorkloadSpec:
     manifest: Path
     label: str
     window_seconds: float
+    block_tokens: int = 256
 
 
 def load_config(config_path: str | Path) -> tuple[dict[str, ModelSpec], dict[str, WorkloadSpec]]:
@@ -112,6 +119,7 @@ def load_config(config_path: str | Path) -> tuple[dict[str, ModelSpec], dict[str
             manifest=_resolve(cfg["manifest"]),
             label=cfg["label"],
             window_seconds=float(cfg["window_seconds"]),
+            block_tokens=int(cfg.get("block_tokens", 256)),
         )
         for name, cfg in raw["workloads"].items()
     }

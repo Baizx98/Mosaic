@@ -1,26 +1,24 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "agent_subagent",
-  "description": "Mosaic Workload 2: High-Fanout Multi-Agent (60 Weka subagent sessions, 6h)",
-  "format": "mosaic-prefix-jsonl-v1",
+  "description": "Weka High-Fanout Subagent (60 sessions, B=256 complete_only, 6h)",
+  "format": "mosaic-prefix-jsonl-v2",
+  "partial_tail_mode": "complete_only",
   "tokens_per_block": 256,
   "window_seconds": 21600.0,
   "seed": 2003,
-  "sha256": "1fa202b5707141809296f029ea4125852f1cab674a890d5a7a819f447bf9f305",
+  "sha256": "680c573f17858e642cd9c1ae5709fdd2e7801d7ac326dc19516efbb15351045e",
   "stats": {
-    "requests": 3279,
-    "agent_requests": 3279,
+    "requests": 3413,
+    "agent_requests": 3413,
     "chat_requests": 0,
-    "total_block_accesses": 1813889,
-    "agent_block_accesses": 1813889,
-    "chat_block_accesses": 0,
-    "unique_blocks": 58711,
-    "avg_reuse_factor": 30.895,
-    "weka_sessions": 60,
+    "total_block_accesses": 1931199,
+    "unique_blocks": 62468,
+    "avg_reuse_factor": 30.915,
+    "agent_sessions": 60,
     "chat_conversations": 0
   },
   "sources": {
-    "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl",
-    "servegen": null
+    "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl"
   }
 }

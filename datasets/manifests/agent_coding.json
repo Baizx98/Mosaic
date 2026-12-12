@@ -1,26 +1,24 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "agent_coding",
-  "description": "Mosaic Workload 1: Pure Agentic Coding (80 Weka sessions, 6h)",
-  "format": "mosaic-prefix-jsonl-v1",
+  "description": "Weka Agentic Coding (80 sessions, B=256 complete_only, 6h)",
+  "format": "mosaic-prefix-jsonl-v2",
+  "partial_tail_mode": "complete_only",
   "tokens_per_block": 256,
   "window_seconds": 21600.0,
   "seed": 2001,
-  "sha256": "5ffbbc3a4fb3aaaae3f17daaed399ed53d459bd91f0663e732b8af91475dfdd0",
+  "sha256": "46c95e798a710710e0471b55469faecfd081f75c6296b8440cc54bcf3877366f",
   "stats": {
-    "requests": 3999,
-    "agent_requests": 3999,
+    "requests": 4019,
+    "agent_requests": 4019,
     "chat_requests": 0,
-    "total_block_accesses": 2125984,
-    "agent_block_accesses": 2125984,
-    "chat_block_accesses": 0,
-    "unique_blocks": 73141,
-    "avg_reuse_factor": 29.067,
-    "weka_sessions": 80,
+    "total_block_accesses": 2170986,
+    "unique_blocks": 73951,
+    "avg_reuse_factor": 29.357,
+    "agent_sessions": 80,
     "chat_conversations": 0
   },
   "sources": {
-    "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl",
-    "servegen": null
+    "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl"
   }
 }

@@ -118,9 +118,10 @@ def run_mqsim_tlc(
 
     # Partition events by stream_id (up to 7 TLC flows; all IO flows set Pool_ID="tlc")
     by_stream: dict[int, list[tuple[int, int, int, int, int, str]]] = defaultdict(list)
-    # Track per-(lba) hazard dependencies for exact ordering
-    last_mut: dict[tuple[int, int], int] = {}
-    readers: dict[tuple[int, int], set[int]] = defaultdict(set)
+    # Track exact per-8KiB-page (16-sector) hazard dependencies so ANY overlapping
+    # extent (even across differently sized coalesced objects) is strictly ordered!
+    last_mut: dict[int, int] = {}
+    readers: dict[int, set[int]] = {}
     req_id = 0
 
     for ts_ns, op, stream_id, start_lba, sectors in events_to_emit:
@@ -132,17 +133,28 @@ def run_mqsim_tlc(
             cnt = min(rem, MAX_NVME_SECTORS)
             rid = req_id
             req_id += 1
-            addr_key = (lba, cnt)
+            p0 = lba // 16
+            p1 = (lba + cnt + 15) // 16
             deps: set[int] = set()
-            lm = last_mut.get(addr_key)
-            if lm is not None:
-                deps.add(lm)
             if op == "READ":
-                readers[addr_key].add(rid)
+                for p in range(p0, p1):
+                    lm = last_mut.get(p)
+                    if lm is not None:
+                        deps.add(lm)
+                    rset = readers.get(p)
+                    if rset is None:
+                        readers[p] = {rid}
+                    else:
+                        rset.add(rid)
             else:
-                deps.update(readers[addr_key])
-                readers[addr_key].clear()
-                last_mut[addr_key] = rid
+                for p in range(p0, p1):
+                    lm = last_mut.get(p)
+                    if lm is not None:
+                        deps.add(lm)
+                    rset = readers.pop(p, None)
+                    if rset:
+                        deps.update(rset)
+                    last_mut[p] = rid
             if prev_chunk is not None:
                 deps.add(prev_chunk)
             deps.discard(rid)

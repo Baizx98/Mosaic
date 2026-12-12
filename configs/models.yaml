@@ -85,30 +85,48 @@ workloads:
   agent_coding:
     path: "datasets/workloads/agent_coding.jsonl"
     manifest: "datasets/manifests/agent_coding.json"
-    label: "Agent-Coding"
+    label: "Agent-Coding (B=256)"
+    block_tokens: 256
+    window_seconds: 21600.0
+  agent_coding_b64:
+    path: "datasets/workloads/agent_coding_b64.jsonl"
+    manifest: "datasets/manifests/agent_coding_b64.json"
+    label: "Agent-Coding (Native B=64)"
+    block_tokens: 64
     window_seconds: 21600.0
   agent_subagent:
     path: "datasets/workloads/agent_subagent.jsonl"
     manifest: "datasets/manifests/agent_subagent.json"
     label: "Agent-Subagent"
+    block_tokens: 256
     window_seconds: 21600.0
   agent_chat_mixed:
     path: "datasets/workloads/agent_chat_mixed.jsonl"
     manifest: "datasets/manifests/agent_chat_mixed.json"
     label: "Agent+Chat-Mixed"
+    block_tokens: 256
     window_seconds: 21600.0
   agent_chat_balanced:
     path: "datasets/workloads/agent_chat_balanced.jsonl"
     manifest: "datasets/manifests/agent_chat_balanced.json"
     label: "Agent+Chat-Bal"
+    block_tokens: 256
+    window_seconds: 21600.0
+  syfi_coding:
+    path: "datasets/workloads/syfi_coding.jsonl"
+    manifest: "datasets/manifests/syfi_coding.json"
+    label: "Syfi-Coding (Real Rollback)"
+    block_tokens: 256
     window_seconds: 21600.0
   agent_calib:
     path: "datasets/workloads/agent_calib.jsonl"
     manifest: "datasets/manifests/agent_calib.json"
     label: "Agent-Calib"
+    block_tokens: 256
     window_seconds: 21600.0
   agent_blind_holdout:
     path: "datasets/workloads/agent_blind_holdout.jsonl"
     manifest: "datasets/manifests/agent_blind_holdout.json"
     label: "Agent-Holdout"
+    block_tokens: 256
     window_seconds: 21600.0

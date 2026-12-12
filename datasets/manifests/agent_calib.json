@@ -1,26 +1,25 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "agent_calib",
-  "description": "Mosaic Calibration Split (40 disjoint Weka + 250 ServeGen, 6h)",
-  "format": "mosaic-prefix-jsonl-v1",
+  "description": "Disjoint Calibration Split (40 Weka + 124 ServeGen, B=256 complete_only, 6h)",
+  "format": "mosaic-prefix-jsonl-v2",
+  "partial_tail_mode": "complete_only",
   "tokens_per_block": 256,
   "window_seconds": 21600.0,
   "seed": 1001,
-  "sha256": "e7969e3794114c0f40b2bcdd49110c4425bd283bc06354981fddf033948b3317",
+  "sha256": "b6628d327c6142c77b03ddf7a9bf43594804c9c89567c892eae5789cc32619d1",
   "stats": {
-    "requests": 2029,
-    "agent_requests": 2029,
-    "chat_requests": 0,
-    "total_block_accesses": 1104788,
-    "agent_block_accesses": 1104788,
-    "chat_block_accesses": 0,
-    "unique_blocks": 36011,
-    "avg_reuse_factor": 30.679,
-    "weka_sessions": 40,
-    "chat_conversations": 0
+    "requests": 2380,
+    "agent_requests": 1913,
+    "chat_requests": 467,
+    "total_block_accesses": 994492,
+    "unique_blocks": 34297,
+    "avg_reuse_factor": 28.996,
+    "agent_sessions": 40,
+    "chat_conversations": 124
   },
   "sources": {
     "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl",
-    "servegen": null
+    "servegen": "/Tan/dataset/servegen/d70c8b2d5bc45f4b60a146fbc43dc5523f871c8b/data/conversations/conversations_hashed.json"
   }
 }

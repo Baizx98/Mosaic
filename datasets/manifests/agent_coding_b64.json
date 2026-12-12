@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "name": "agent_coding_b64",
+  "description": "Weka Agentic Coding Native B=64 (same 80 sessions, ZERO reblocking, 6h)",
+  "format": "mosaic-prefix-jsonl-v2",
+  "partial_tail_mode": "complete_only",
+  "tokens_per_block": 64,
+  "window_seconds": 21600.0,
+  "seed": 2001,
+  "sha256": "a48b7e496e66c986a86ecadfc222671df29bc4ca219345a133f898e102b963fd",
+  "stats": {
+    "requests": 4020,
+    "agent_requests": 4020,
+    "chat_requests": 0,
+    "total_block_accesses": 8690048,
+    "unique_blocks": 296349,
+    "avg_reuse_factor": 29.324,
+    "agent_sessions": 80,
+    "chat_conversations": 0
+  },
+  "sources": {
+    "weka": "/Tan/dataset/weka-256k/8fecd2fc56694469f758f0afbbb6335ad3043740/traces.jsonl"
+  }
+}

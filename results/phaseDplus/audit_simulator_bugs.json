@@ -1,0 +1,32 @@
+{
+  "lba_audit": {
+    "audit_q36_mosaic": {
+      "total_write_events": 46343,
+      "exact_overwrite_without_trim": 8949,
+      "partial_size_overlap_collisions": 1905,
+      "out_of_bounds_events": 0,
+      "synthetic_heterogeneous_wrap_collisions_out_of_100": 0
+    },
+    "audit_q36_l0": {
+      "total_write_events": 146349,
+      "exact_overwrite_without_trim": 113613,
+      "partial_size_overlap_collisions": 19568,
+      "out_of_bounds_events": 0,
+      "synthetic_heterogeneous_wrap_collisions_out_of_100": 0
+    },
+    "audit_g4_mosaic": {
+      "total_write_events": 45283,
+      "exact_overwrite_without_trim": 0,
+      "partial_size_overlap_collisions": 0,
+      "out_of_bounds_events": 0,
+      "synthetic_heterogeneous_wrap_collisions_out_of_100": 0
+    }
+  },
+  "invariant_audit": {
+    "mid_load_eviction_bug_present_in_v1": true,
+    "tight_32g_ssd_orphan_full_ratio": 0.0438,
+    "tight_32g_ssd_wasted_write_ratio": 0.3963,
+    "tight_32g_effective_hit_rate": 0.8428,
+    "tight_32g_ssd_evicts": 55266
+  }
+}
