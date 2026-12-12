@@ -79,6 +79,7 @@ class SimConfig:
     # Layer 3: DRAM Residency, Partitioning & Version-Overwrite Absorption
     dram_write_mode: Literal["write_through", "write_back"] = "write_through"
     dram_version_absorb: bool = False
+    dram_lazy_supersede: bool = False  # Phase D+ Iter2: cold-head zero-write demotion (preserves rollback hits!)
     dram_partition_mode: Literal["shared", "dynamic_shadow"] = "shared"
     dram_clean_first: bool = False
     dram_init_efs_share: float = 0.50
@@ -106,7 +107,8 @@ class SimConfig:
     # Layer 4 (Mosaic v2 Joint Utility-to-Write-Cost parameters)
     joint_utility_lambda: float = 50.0  # GFLOPs saved per MiB incremental SSD write
     joint_tau_bypass_s: float = 45.0    # smooth exponential decay for bypassed branches
-    joint_tau_idle_s: float = 240.0     # smooth exponential decay for idle sessions
+    joint_tau_idle_s: float = 240.0     # max idle decay cap (self-calibrated by per-root EWMA IAT when adaptive_hazard=True)
+    joint_adaptive_hazard: bool = False  # Phase D+ Iter2: self-calibrating IAT hazard + 1-touch discount + RAM-only safety anchors
 
     proactive_trim: bool = False
     trim_on_eviction: bool = True
@@ -427,6 +429,7 @@ def run_simulation(
     node_first_ts: list[float] = [0.0]
     node_last_ts: list[float] = [0.0]
     root_last_ts: dict[int, float] = defaultdict(float)
+    root_ewma_iat: dict[int, float] = {}
     root_max_depth: dict[int, int] = defaultdict(int)
     current_ts_s = 0.0
     current_req_idx = 0
@@ -458,8 +461,10 @@ def run_simulation(
         if len(g) > GHOST_CAP:
             g.popitem(last=False)
 
-    # Metadata for DRAM dirty state, SSD usage tracking, and request-scoped pinning
+    # Metadata for DRAM dirty state, lazy superseded EFS, SSD usage tracking, and pinning
     dram_dirty: set[ObjKey] = set()
+    dram_superseded: set[ObjKey] = set()
+    ram_only_safety_keys: set[ObjKey] = set()
     ssd_ever_read: set[ObjKey] = set()
     ssd_write_size_at_insert: dict[ObjKey, int] = {}
     ssd_evict_count = 0
@@ -598,12 +603,14 @@ def run_simulation(
                     return k
             return None
 
-        # Bounded cold-window scan
+        # Bounded cold-window scan: ALWAYS evict zero-cost superseded EFS first!
         candidates: list[tuple[int, ObjKey]] = []
         clean_victim: ObjKey | None = None
-        for idx_c, k in enumerate(cache):
+        for k in cache:
             if k in pinned or not _matches_group(k):
                 continue
+            if k in dram_superseded:
+                return k
             if clean_first and (k not in dram_dirty):
                 clean_victim = k
                 if not use_marconi:
@@ -890,6 +897,21 @@ def run_simulation(
             delta_blks = node_depth[b] - d_anc
             if delta_blks <= 0:
                 return False
+            # Anchor-subsumption suppression (Iter2): if a strictly deeper live dirty anchor
+            # already covers non-branching `b` under the same root, skip redundant write of `b`!
+            if cfg.joint_adaptive_hazard and node_child_cnt[b] <= 1:
+                for b_other in root_dirty_anchors.get(rh, ()):
+                    if b_other != b and node_depth[b_other] > node_depth[b]:
+                        # Check if `b` is an ancestor of `b_other`
+                        u_chk = b_other
+                        steps_chk = node_depth[b_other] - node_depth[b]
+                        while steps_chk > 0 and u_chk > 0:
+                            u_chk = node_parent[u_chk]
+                            steps_chk -= 1
+                        if u_chk == b:
+                            root_dirty_anchors[rh].discard(b)
+                            return False
+
             marginal_gflops = model.prefill_flops_estimate(
                 delta_blks * model.block_tokens,
                 d_anc * model.block_tokens,
@@ -900,18 +922,41 @@ def run_simulation(
             acc = node_access[b]
             deg = node_child_cnt[b]
 
-            p_bypass = math.exp(-bypass_gap / max(1.0, cfg.joint_tau_bypass_s))
-            w_trunk = min(0.85, 0.20 * max(0, deg - 1) + 0.06 * max(0, acc - 2))
-            p_idle = w_trunk + (1.0 - w_trunk) * math.exp(-r_idle / max(1.0, cfg.joint_tau_idle_s))
-            reuse_mult = math.log2(1.0 + max(1, acc)) * (1.0 + 0.5 * (1.0 if deg >= 2 else 0.0))
+            if cfg.joint_adaptive_hazard:
+                # Self-calibrating per-root hazard time constant from causal EWMA IAT!
+                iat_s = root_ewma_iat.get(rh, 15.0)
+                tau_idle_eff = min(cfg.joint_tau_idle_s, max(45.0, 4.0 * iat_s))
+                tau_bypass_eff = min(cfg.joint_tau_bypass_s, max(15.0, 2.5 * iat_s))
+                p_bypass = math.exp(-bypass_gap / tau_bypass_eff)
+                w_trunk = min(0.85, 0.25 * max(0, deg - 1) + 0.08 * max(0, acc - 2))
+                p_idle = w_trunk + (1.0 - w_trunk) * math.exp(-r_idle / tau_idle_eff)
+                # Empirical Bayes 1-touch discount: never-reused leaves (acc==1, deg==0) have lower
+                # conditional SSD-hit prior compared to confirmed reused/branching prefixes!
+                if acc <= 1 and deg == 0:
+                    reuse_mult = 0.30
+                else:
+                    reuse_mult = math.log2(1.0 + acc) * (1.0 + 0.6 * (1.0 if deg >= 2 else 0.0))
+            else:
+                p_bypass = math.exp(-bypass_gap / max(1.0, cfg.joint_tau_bypass_s))
+                w_trunk = min(0.85, 0.20 * max(0, deg - 1) + 0.06 * max(0, acc - 2))
+                p_idle = w_trunk + (1.0 - w_trunk) * math.exp(-r_idle / max(1.0, cfg.joint_tau_idle_s))
+                reuse_mult = math.log2(1.0 + max(1, acc)) * (1.0 + 0.5 * (1.0 if deg >= 2 else 0.0))
 
             delta_w_mib = delta_w_bytes / (1024.0 ** 2)
             utility = (p_bypass * p_idle * reuse_mult * marginal_gflops) / max(1e-6, delta_w_mib)
             if utility < cfg.joint_utility_lambda:
                 return False
 
-        # Atomic Commit: protect all existing anchors on `chain` during SSD eviction!
+        # Atomic Commit: pre-increment refcounts for `chain` (and SWA window) BEFORE
+        # writing so that evicting any sibling branch anchor sharing ancestors on `chain`
+        # NEVER evicts those shared ancestors mid-commit!
         chain_set = set(chain)
+        for u in chain:
+            ssd_anchor_refcnt[u] = ssd_anchor_refcnt.get(u, 0) + 1
+        swa_tail = chain[max(0, len(chain) - swa_w):] if (model.has_swa and cfg.swa_materialization != "bounded_replay_approx") else []
+        for u in swa_tail:
+            ssd_swa_refcnt[u] = ssd_swa_refcnt.get(u, 0) + 1
+
         written_keys: list[ObjKey] = []
         ok = True
         for u in missing_full:
@@ -930,19 +975,30 @@ def run_simulation(
                     break
 
         if not ok:
-            # Roll back partial atomic commit so invariants remain 100% intact!
+            # Roll back partial atomic commit and undo pre-incremented refcounts cleanly!
             for wk in reversed(written_keys):
                 ssd_trim_key(wk, ts_ns, count_as_proactive=False)
+            for u in swa_tail:
+                rc = ssd_swa_refcnt.get(u, 0) - 1
+                if rc <= 0:
+                    ssd_swa_refcnt.pop(u, None)
+                    if (KIND_SWA, u) in ssd:
+                        ssd_trim_key((KIND_SWA, u), ts_ns, count_as_proactive=False)
+                else:
+                    ssd_swa_refcnt[u] = rc
+            for u in reversed(chain):
+                rc = ssd_anchor_refcnt.get(u, 0) - 1
+                if rc <= 0:
+                    ssd_anchor_refcnt.pop(u, None)
+                    if (KIND_FULL, u) in ssd:
+                        ssd_trim_key((KIND_FULL, u), ts_ns, count_as_proactive=False)
+                else:
+                    ssd_anchor_refcnt[u] = rc
             return False
 
-        # Register anchor & bump refcounts
+        # Register anchor (refcounts already incremented above!)
         ssd_anchors[b] = 1
         ssd_anchors.move_to_end(b)
-        for u in chain:
-            ssd_anchor_refcnt[u] = ssd_anchor_refcnt.get(u, 0) + 1
-        if model.has_swa and cfg.swa_materialization != "bounded_replay_approx":
-            for u in chain[max(0, len(chain) - swa_w):]:
-                ssd_swa_refcnt[u] = ssd_swa_refcnt.get(u, 0) + 1
         for wk in written_keys:
             dram_dirty.discard(wk)
         root_dirty_anchors[rh].discard(b)
@@ -1107,6 +1163,7 @@ def run_simulation(
             return
         if key in dram:
             dram.move_to_end(key)
+            dram_superseded.discard(key)
             if is_dirty and key not in ssd:
                 dram_dirty.add(key)
             return
@@ -1145,7 +1202,9 @@ def run_simulation(
                 break
 
             _dram_pop_key(v_key)
-            was_dirty = v_key in dram_dirty
+            was_superseded = v_key in dram_superseded
+            dram_superseded.discard(v_key)
+            was_dirty = (v_key in dram_dirty) and (not was_superseded)
             dram_dirty.discard(v_key)
             if use_dyn_dram:
                 if v_key[0] == KIND_FULL:
@@ -1183,7 +1242,12 @@ def run_simulation(
                 break
             v_sz = hbm.pop(v_key)
             hbm_used -= v_sz
-            dram_insert(v_key, ts_ns, is_dirty=(v_key not in ssd))
+            if v_key in ram_only_safety_keys:
+                # Keep RAM-only safety anchors in normal DRAM LRU (protects active rollbacks!)
+                # with is_dirty=False so they drop at 0 SSD write cost when naturally aged out.
+                dram_insert(v_key, ts_ns, is_dirty=False)
+            else:
+                dram_insert(v_key, ts_ns, is_dirty=(v_key not in ssd))
         if hbm_used + sz <= hbm_cap:
             hbm[key] = sz
             hbm_used += sz
@@ -1197,6 +1261,14 @@ def run_simulation(
             return
         if key in dram:
             dram.move_to_end(key)
+            if key in dram_superseded:
+                # Rollback or subagent fork hit a lazily-superseded / safety EFS in DRAM -> revive!
+                dram_superseded.discard(key)
+                ram_only_safety_keys.discard(key)
+                if key not in ssd:
+                    dram_dirty.add(key)
+                    if use_joint_v2 and key[0] == KIND_CKPT:
+                        root_dirty_anchors[node_root_hash[key[1]]].add(key[1])
             req_dram_load_bytes += dram[key]
             hbm_insert(key, ts_ns, is_new=False)
             return
@@ -1266,6 +1338,11 @@ def run_simulation(
         n_blk = len(h_ids)
         aff = r.affinity_id
         root_h = h_ids[0] if n_blk > 0 else 0
+        prev_r_ts = root_last_ts.get(root_h)
+        if prev_r_ts is not None and ts_s > prev_r_ts:
+            dt_r = min(180.0, max(1.0, ts_s - prev_r_ts))
+            old_iat = root_ewma_iat.get(root_h)
+            root_ewma_iat[root_h] = dt_r if old_iat is None else (0.7 * old_iat + 0.3 * dt_r)
         root_last_ts[root_h] = ts_s
         if n_blk > root_max_depth[root_h]:
             root_max_depth[root_h] = n_blk
@@ -1550,6 +1627,9 @@ def run_simulation(
                 ckpt_indices = [j for j in range(eff_hit, n_blk) if full_path[j] in oracle_resume]
 
             # Layer 3: Tree-Ancestry DRAM Version-Overwrite Absorption
+            #   - `dram_lazy_supersede=True` (Iter2): demote superseded EFS to cold DRAM head as
+            #     zero-write-cost clean-drop (preserves rollback/fork DRAM hits while absorbing 100% of SSD writes!).
+            #   - `dram_lazy_supersede=False` (v1): eagerly delete superseded EFS from DRAM/HBM.
             if cfg.dram_version_absorb and eff_hit > 0 and n_blk > eff_hit and ckpt_indices:
                 consumed_nid = matched_path[eff_hit - 1]
                 new_primary = full_path[ckpt_indices[-1]]
@@ -1557,18 +1637,30 @@ def run_simulation(
                 if consumed_nid != new_primary and node_child_cnt[consumed_nid] <= max_linear_children:
                     old_key = (KIND_CKPT, consumed_nid)
                     absorbed = False
-                    if old_key in dram and old_key in dram_dirty and old_key not in ssd:
-                        _dram_pop_key(old_key)
-                        dram_dirty.discard(old_key)
-                        root_dirty_anchors[root_h].discard(consumed_nid)
-                        absorbed = True
-                    if old_key in hbm and old_key not in ssd:
-                        hbm_used -= hbm.pop(old_key)
-                        root_dirty_anchors[root_h].discard(consumed_nid)
-                        absorbed = True
+                    if cfg.dram_lazy_supersede:
+                        if old_key in hbm and old_key not in ssd:
+                            hbm_used -= hbm.pop(old_key)
+                            dram_insert(old_key, ts_ns, is_dirty=False)
+                        if old_key in dram and old_key not in ssd:
+                            dram_dirty.discard(old_key)
+                            dram_superseded.add(old_key)
+                            dram.move_to_end(old_key, last=False)
+                            root_dirty_anchors[root_h].discard(consumed_nid)
+                            absorbed = True
+                    else:
+                        if old_key in dram and old_key in dram_dirty and old_key not in ssd:
+                            _dram_pop_key(old_key)
+                            dram_dirty.discard(old_key)
+                            root_dirty_anchors[root_h].discard(consumed_nid)
+                            absorbed = True
+                        if old_key in hbm and old_key not in ssd:
+                            hbm_used -= hbm.pop(old_key)
+                            root_dirty_anchors[root_h].discard(consumed_nid)
+                            absorbed = True
                     if absorbed:
                         dram_absorbed_ckpts += 1
 
+            primary_ckpt_j = ckpt_indices[0] if ckpt_indices else -1
             for cj in ckpt_indices:
                 cnid = full_path[cj]
                 k_ckpt = (KIND_CKPT, cnid)
@@ -1576,8 +1668,17 @@ def run_simulation(
                     if cj < eff_hit:
                         illegal_materializations += 1
                         continue
-                    hbm_insert(k_ckpt, ts_ns, is_new=True)
-                    if use_joint_v2 and cnid not in ssd_anchors:
+                    is_safety_internal = (
+                        cfg.joint_adaptive_hazard
+                        and cfg.ckpt_placement == "stable_boundary"
+                        and cj != primary_ckpt_j
+                    )
+                    if is_safety_internal:
+                        ram_only_safety_keys.add(k_ckpt)
+                    hbm_insert(k_ckpt, ts_ns, is_new=(not is_safety_internal))
+                    if is_safety_internal and k_ckpt in dram:
+                        dram_dirty.discard(k_ckpt)
+                    if use_joint_v2 and cnid not in ssd_anchors and (not is_safety_internal):
                         root_dirty_anchors[root_h].add(cnid)
                     if cfg.dram_write_mode == "write_through":
                         if should_admit_to_ssd_on_evict(k_ckpt):
@@ -1623,13 +1724,23 @@ def run_simulation(
                         if old_nid not in new_swa_nids and node_child_cnt[old_nid] <= max_linear_children:
                             old_k = (KIND_SWA, old_nid)
                             absorbed = False
-                            if old_k in dram and old_k in dram_dirty and old_k not in ssd:
-                                _dram_pop_key(old_k)
-                                dram_dirty.discard(old_k)
-                                absorbed = True
-                            if old_k in hbm and old_k not in ssd:
-                                hbm_used -= hbm.pop(old_k)
-                                absorbed = True
+                            if cfg.dram_lazy_supersede:
+                                if old_k in hbm and old_k not in ssd:
+                                    hbm_used -= hbm.pop(old_k)
+                                    dram_insert(old_k, ts_ns, is_dirty=False)
+                                if old_k in dram and old_k not in ssd:
+                                    dram_dirty.discard(old_k)
+                                    dram_superseded.add(old_k)
+                                    dram.move_to_end(old_k, last=False)
+                                    absorbed = True
+                            else:
+                                if old_k in dram and old_k in dram_dirty and old_k not in ssd:
+                                    _dram_pop_key(old_k)
+                                    dram_dirty.discard(old_k)
+                                    absorbed = True
+                                if old_k in hbm and old_k not in ssd:
+                                    hbm_used -= hbm.pop(old_k)
+                                    absorbed = True
                             if absorbed:
                                 dram_absorbed_swas += 1
 
