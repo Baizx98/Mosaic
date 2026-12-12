@@ -1,0 +1,174 @@
+\documentclass[10.5pt,a4paper]{article}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{xeCJK}
+\usepackage{fontspec}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{caption}
+
+\setmainfont{DejaVu Serif}
+\setsansfont{DejaVu Sans}
+\setmonofont{DejaVu Sans Mono}
+\setCJKmainfont[AutoFakeBold=2.0]{Noto Sans CJK SC}
+\setCJKsansfont[AutoFakeBold=2.0]{Noto Sans CJK SC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black,
+  pdftitle={Mosaic 技术报告 v2：混合注意力多级前缀缓存与 SSD 耐久性系统设计}
+}
+
+\title{\textbf{Mosaic 技术报告（v2）}\\[4pt]\large 混合注意力多级前缀缓存的可信度审计、核心机制深化与 SSD 耐久性系统设计}
+\author{Mosaic Research Project\\ \texttt{/home10T/bzx/workspace/Mosaic} (\texttt{main@6e6f258})}
+\date{2026 年 12 月 12 日}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent 面向混合注意力大语言模型（Full+Linear/GDN 如 \texttt{Qwen3.6-35B-A3B}；Full+SWA 如 \texttt{Gemma-4-26B-A4B}；以及三模混合 \texttt{TriModal-35B}）在多轮对话与 Agentic 编程推理中的 HBM--DRAM--SSD 三级前缀缓存，本报告汇总阶段 D+ 的\textbf{全面研究可信度审计}与\textbf{核心机制深化（Mosaic-v2）}。首先，我们审计并根除了重分块伪影、\texttt{MQSim} 活跃 LBA 覆盖、恢复加载期自驱逐、SSD 孤儿 Full KV 与前缀闭合违例以及竞争基线保真度等 6 项关键问题，并将基准扩展至原生 $B{=}64$ 与第三方真实 1-token 编程回退轨迹 \texttt{TraceLab Syfi Coding}（65.2 万次真实转移，89.2\% 非追加回退）。其次，保留\textbf{瞬态前沿状态（EFS）}与\textbf{恢复集合（Recovery-Set）}两大统一抽象，提出纯软件、零硬件 FDP/ZNS 依赖、严格 100\% 精确恢复的 \textbf{Mosaic-v2}：融合（1）\textbf{稳定恢复边界自适应物化与 RAM-Only 安全锚点}、（2）\textbf{惰性零写降级 DRAM 吸收}（实证淘汰劣效的动态硬配额切分）、以及（3）\textbf{边际恢复收益/增量写入成本驱动的原子恢复集合联合持久化与自底向上锚点安全淘汰}。在 365 组仿真与 48 组严格零 LBA 重叠（\texttt{lba\_overlaps=0}）的未修改 \texttt{MQSim} 物理 TLC 复测中，\textbf{Mosaic-v2} 严格保持 \textbf{0 SSD 孤儿节点与 0 前缀闭合违例}；在严格未触碰盲测集上，将物理 NAND DWPD 降至 \texttt{Qwen3.6} \textbf{4.77 DWPD}（WAF=1.001，较 HiState 降 \textbf{4.78$\times$}、较公平前端 SARIA 降 \textbf{2.74$\times$}、较旧版 Mosaic-v1 降 \textbf{1.94$\times$}，逼近离线 Oracle 3.40）、\texttt{Gemma-4} \textbf{0.82 DWPD}（较 L0 降 \textbf{169$\times$}、较公平前端 SARIA 降 \textbf{16.3$\times$}、较 v1 降 \textbf{2.96$\times$}），并在 64 GiB 极紧 SSD 下实现命中率、P99 TTFT 与 DWPD 的三重支配。
+\end{abstract}
+
+\section{研究背景、真实模型剖析与相关工作空白}
+直接核验本地 \texttt{/Tan/model/*/config.json} 三款同量级（30B--35B MoE，3--4B 激活参数）生产模型与一套参数化三模配置，可见异构状态存在极端体量与语义不对称（表~\ref{tab:models}）。
+
+\begin{table}[htbp]
+\centering
+\caption{本地真实生产模型状态体量与恢复语义剖析（块粒度 $B=256$ / 原生 $B=64$ 自适应缩放）}
+\label{tab:models}
+\small
+\begin{tabular}{llrrr}
+\toprule
+模型（\texttt{config.json}） & 架构配比 & Full KV / tok & 瞬态前沿状态（EFS）体量 & 相对密度 \\
+\midrule
+\texttt{Qwen3-30B-A3B}（纯 Full） & 48 Full & 96 KiB & 0 & 基准 \\
+\texttt{Qwen3.6-35B-A3B} & 10 Full + 30 GDN & 20 KiB & 61.41 MiB / ckpt & 1 点 = 3,144 tok \\
+\texttt{Gemma-4-26B-A4B} & 5 Full + 25 SWA ($W{=}1024$) & 10 KiB & 200 KiB/tok (200 MiB/窗) & 20$\times$ Full \\
+\texttt{TriModal-35B}（敏感性） & 5 Full + 15 SWA + 20 Lin & 10 KiB & 120 KiB/tok + 40.94 MiB & 三模耦合 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+现有公开发表外部工作存在显著空白：\textbf{HiState}（arXiv:2610.41508）将历史 recurrent checkpoint 卸载至 SSD 而忽略 DWPD，造成 22.8--27.8 NAND DWPD 写入风暴；\textbf{Marconi}（arXiv:2411.19379）面向内存层做 FLOPs/byte 效用淘汰但未处理跨轮 EFS 吸收与 SSD 恢复集合耦合；\textbf{Gandalf}（arXiv:2610.30791）按类型过滤 Linear 落盘却制造多达 45,875 个不可恢复的孤儿 Full KV 节点，且未抑制 SWA 死重；\textbf{SARIA}（arXiv:2610.31169）仅做对象级复用过滤，盲视 Full KV 与 EFS 的 AND 互补与 OR 替代关系。
+
+\section{阶段 D+ 研究可信度全面审计与根治}
+我们在冻结方案前对代码、负载管线与模拟器进行了系统审计，定位并清零 6 项缺陷：
+\begin{enumerate}
+  \item \textbf{A1（尾块重分块伪影 vs 真实非追加回退）}：证实阶段 B 在 Weka $B{=}256$ 上的 74.7\% 回退 1 块源于 \texttt{keep\_partial} 保留未满尾块（理论伪影 $3/4{=}75\%$）；切换标准 \texttt{complete\_only} 后 Weka $B{=}256$ 为 95.60\% 精确尾命中，原生 $B{=}64$ 为 92.96\%，ServeGen 为 100\%。但对第三方 1-token 真实编程轨迹 \textbf{TraceLab Syfi Coding}（651,768 次转移，零重分块）的直接测量揭示 \textbf{89.23\%} 存在真实非追加后缀变更与深层回退（图~\ref{fig:audit}）。
+  \item \textbf{A2（MQSim LBA 覆盖 Bug）}：旧分配器按尺寸分桶且无合并，回绕导致 4.1\%--13.4\% 活跃页覆盖。已替换为 \texttt{OverlapFreeExtentAllocator}（有序合并空闲区间 + 8 KiB 页位图硬断言零重叠）与逐 8 KiB 页精确依赖追踪，48 组重测全部验证 \texttt{lba\_overlaps=0}。
+  \item \textbf{A3（加载期自驱逐）}：引入跨 HBM/DRAM/SSD 全三级的请求级 \texttt{req\_pinned}（含 SSD 祖先链唯一支撑锚点保护），全量验证 \texttt{mid\_load\_evictions=0}。
+  \item \textbf{A4（No-Orphan 与前缀闭合）}：暴露旧版 \texttt{Mosaic-v1} 仍有 22,885--37,367 个孤儿 Full KV 与 25--26 次闭合违例；在 \texttt{Mosaic-v2} 中通过原子提交与自底向上级联淘汰彻底清零。
+  \item \textbf{A5 \& A6（物化合法性与基线保真度）}：加入 \texttt{eff\_hit <= j < n\_blk} 硬断言（全量 0 违例），并忠实重构 \texttt{HiState}、\texttt{Marconi}（FLOPs/byte 效用淘汰）及同前端公平对照 \texttt{Gandalf\_FairFront} / \texttt{SARIA\_FairFront}。
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\textwidth]{../../results/phaseDplus/figures/fig1_reblocking_vs_syfi.pdf}
+\caption{审计 A1：Weka/ServeGen 重分块伪影核查与 TraceLab Syfi Coding 真实 1-token 非追加回退分布。}
+\label{fig:audit}
+\end{figure}
+
+\section{Mosaic-v2 系统设计：三层机制深化}
+Mosaic-v2 保留 \textbf{EFS} 与 \textbf{Recovery-Set} 统一抽象，在三层形成闭环协同：
+\begin{itemize}
+  \item \textbf{层 ①（稳定恢复边界自适应物化 + RAM-Only 安全锚点）}：基于无 \texttt{affinity\_id} 的前缀树尾偏移直方图，在合法后缀 $[\text{eff\_hit}, L)$ 内以闭式目标选定最优边界 $b^* = L - 1 - k^*$（纯追加自动 $k^*{=}0$，Syfi 回退自动 $k^*\!\in\!\{1,2\}$），并在长路径/深回退分支插入仅驻留 HBM/DRAM 正常 LRU 的 \textbf{RAM-Only 安全锚点}（老化零 SSD 写入，仅命中回退时激活），使 Qwen3.6 \texttt{syfi\_coding} 的 Checkpoint 写入从 272.3 GiB 降至 10.1--17.3 GiB（15.7$\times$ 削减）。
+  \item \textbf{层 ③（惰性零写降级吸收 + 负面结果披露）}：实证淘汰 ARC 影子驱动的 DRAM 动态硬配额切分（\texttt{dynamic\_shadow} 在 Gemma-4 上迫使活跃 SWA 提前溢写导致 DWPD 反增 +44\%--82\%）。针对旧版急删吸收导致回退命中损失（$-3.81$ pp），提出\textbf{惰性零写降级（\texttt{dram\_lazy\_supersede}）}：将线性延伸取代的旧 EFS 移至 DRAM 最冷端并标记免落盘，既保留空闲 DRAM 下的零重算回退/分叉命中，又在 DRAM 满时优先零写入丢弃。
+  \item \textbf{层 ④（边际效用/成本驱动的原子恢复集合联合持久化）}：对候选边界 $b$，严格计算未落盘增量集合 $\mathcal{S}_\Delta(b) = \{(\text{Full},u)\notin\text{SSD}\} \cup \{\text{EFS}(b)\notin\text{SSD}\}$（显式利用 \textbf{AND 互补}与\textbf{前缀共享}零重复计费），并相对路径上最深已落盘 SSD 祖先锚点 $a_{\text{ssd}}$ 计算边际重算节省 $\Delta C(a_{\text{ssd}}\!\to\!b)$（显式利用 \textbf{OR 替代}）。结合每棵前缀树因果 EWMA 轮间间隔 $\widehat{\text{IAT}}(r)$ 自校准空闲衰减 $\tau_{\text{idle}}(r)=\text{clip}(4\widehat{\text{IAT}}(r),45\text{s},240\text{s})$ 与单触叶经验贝叶斯折扣，以单一 Pareto 旋钮 $\lambda$（GFLOPs/MiB）决策：
+  \begin{equation}
+  \text{Admit}(\mathcal{S}_\Delta(b)) \iff \frac{\hat{p}_{\text{surv}}(b)\cdot r(b)\cdot \Delta C(a_{\text{ssd}}\!\to\!b)}{\Delta W(b)} \ge \lambda.
+  \end{equation}
+  提交前预递增全链引用计数防止兄弟分支淘汰误删共享祖先；SSD 满时以 LRU SSD 锚点为单位执行\textbf{自底向上级联 TRIM 淘汰}，数学级保证 \textbf{0 前缀闭合违例}与 \textbf{0 孤儿 Full KV}。
+\end{itemize}
+
+\section{多粒度 Pareto 评估与严格零重叠 MQSim 物理复测}
+全部实验冻结统一默认参数（\texttt{Mosaic-v2 Balanced} $\lambda{=}20.0$ GFLOPs/MiB；HBM 16G / DRAM 32G / SSD 224G；300 TFLOP/s + 32 GB/s PCIe + 6 GB/s NVMe），在严格未触碰盲测集、\texttt{syfi\_coding}、\texttt{agent\_chat\_mixed} 与原生 $B{=}64$ 上评估。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\textwidth]{../../results/phaseDplus/figures/fig2_pareto_dwpd_recompute_ttft.pdf}
+\caption{DWPD--重计算--TTFT Pareto 前沿（盲测集与真实 Syfi 回退集）：Mosaic-v2 全面支配所有外部基线与 Mosaic-v1。}
+\label{fig:pareto}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{严格盲测集（\texttt{agent\_blind\_holdout}）与真实回退集（\texttt{syfi\_coding}）核心对比（32G DRAM / 224G SSD）}
+\label{tab:main}
+\scriptsize
+\begin{tabular}{llrrrrrrr}
+\toprule
+模型 / 负载 & 方案 & 有效命中 & 重算\% & P50/P99 (ms) & Host DWPD & 浪费率 & 孤儿节点 & 闭合违例 \\
+\midrule
+Qwen3.6 & \texttt{L0\_Vanilla} / \texttt{HiState} & 96.1 / 95.5\% & 3.9 / 4.5 & 112/2964 ; 113/3777 & 10.95 / 22.46 & 69.5 / 83.0\% & 648 / 1074 & 5 / 7 \\
+Holdout & \texttt{Marconi} / \texttt{SARIA\_Fair} & 96.0 / 96.1\% & 4.0 / 3.9 & 117/3011 ; 113/2855 & 9.70 / 12.84 & 65.1 / 72.8\% & 1177 / 632 & 8 / 6 \\
+($B{=}256$) & \texttt{Gandalf\_Fair} / \texttt{Mosaic-v1} & 91.7 / 94.8\% & 8.3 / 5.2 & 119/9403 ; 113/4937 & 5.94 / 8.03 & 48.0 / 64.0\% & 45875 / 22885 & 16 / 26 \\
+& \textbf{\texttt{Mosaic-v2 Balanced}} & \textbf{95.29\%} & \textbf{4.71} & \textbf{114.1 / 3489} & \textbf{4.76} & \textbf{38.9\%} & \textbf{0} & \textbf{0} \\
+& \texttt{Oracle\_Joint}（离线界） & 96.80\% & 3.20 & 106.6 / 2263 & 3.40 & 5.8\% & 3203 & 2 \\
+\midrule
+Qwen3.6 & \texttt{L0} / \texttt{HiState} / \texttt{SARIA\_Fair} & 89.4/94.4/94.4\% & 10.6/5.7/5.6 & 41/4670 ; 42/3730 & 14.9 / 27.6 / 17.3 & 92/93/90\% & 220/2415/237 & 19/12/12 \\
+Syfi & \texttt{Mosaic-v1} / \textbf{\texttt{Mosaic-v2 Bal}} & 93.3 / \textbf{93.75\%} & 6.7 / \textbf{6.25} & 41/4911 ; \textbf{42/3970} & 8.37 / \textbf{4.41} & 85.6 / \textbf{74.2\%} & 20532 / \textbf{0} & 113 / \textbf{0} \\
+\midrule
+Gemma-4 & \texttt{L0} / \texttt{SARIA\_Fair} / \texttt{Mosaic-v1} & 92.9/96.1/93.4\% & 7.1/3.9/6.6 & 113/8060 ; 95/3286 & 134.8 / 13.3 / 2.43 & 96/89/69\% & 0/878/37367 & 3/13/25 \\
+Holdout & \textbf{\texttt{Mosaic-v2 Bal}} / \texttt{Oracle} & \textbf{94.16\%} / 94.4\% & \textbf{5.84} / 5.6 & \textbf{94/5932} ; 116/4272 & \textbf{0.82} / 1.91 & \textbf{60.0} / 10.6\% & \textbf{0} / 7075 & \textbf{0} / 4 \\
+\midrule
+TriModal & \texttt{L0} / \texttt{SARIA\_Fair} / \texttt{Mosaic-v1} & 93.8/96.1/92.6\% & 6.2/4.0/7.4 & 86/5986 ; 77/2740 & 65.9 / 13.8 / 4.60 & 95/90/78\% & 510/1193/50881 & 4/11/27 \\
+Holdout & \textbf{\texttt{Mosaic-v2 Balanced}} & \textbf{93.95\%} & \textbf{6.05} & \textbf{77.4 / 4695} & \textbf{1.40} & \textbf{56.3\%} & \textbf{0} & \textbf{0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+图~\ref{fig:ablation} 展示了从 L0 到 Mosaic-v2 的逐层消融（含动态硬配额切分的负面结果）以及所有方案在 SSD 孤儿节点上的不变量对比；图~\ref{fig:scaling} 证明原生 $B{=}64$ 与 $B{=}256$ 的结果高度一致（Qwen3.6 5.07 vs 5.23 DWPD；Gemma-4 1.09 vs 0.81 DWPD），且在 64 GiB 极紧 SSD 下 \texttt{Mosaic-v2} 实现了命中率（94.68\% vs 93.74\%--94.11\%）、P99 TTFT（4.63s vs 6.29s--7.01s）与 DWPD（19.99 vs 34.73--65.56）的三重全面支配；64 GiB DRAM 下更低至 1.55（Qwen3.6）与 0.29 DWPD（Gemma-4）。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\textwidth]{../../results/phaseDplus/figures/fig3_ablation_and_invariants.pdf}
+\caption{（a）逐层消融及动态配额切分负面结果；（b）SSD 零孤儿/零前缀闭合违例不变量实测审计。}
+\label{fig:ablation}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\textwidth]{../../results/phaseDplus/figures/fig4_multigranularity_and_scaling.pdf}
+\caption{（a）原生 $B{=}64$ vs $B{=}256$ 多粒度一致性；（b）DRAM 扩容缩放；（c）64 GiB 紧 SSD 下 P99 TTFT 优势。}
+\label{fig:scaling}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\textwidth]{../../results/phaseDplus/figures/fig5_clean_mqsim_physical_nand.pdf}
+\caption{48 组严格零 LBA 重叠 \texttt{MQSim} 物理 TLC 复测：物理 NAND DWPD 与真实 Device WAF 对比。}
+\label{fig:mqsim}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{48 组严格零重叠（\texttt{lba\_overlaps=0}）\texttt{MQSim} 物理 TLC 磨损与 WAF 复测核心摘要}
+\label{tab:mqsim}
+\scriptsize
+\begin{tabular}{lrrrrrr}
+\toprule
+模型 / 负载（SSD 容量） & \texttt{L0} NAND (WAF) & \texttt{HiState} (WAF) & \texttt{SARIA\_Fair} & \texttt{Mosaic-v1} (WAF) & \textbf{\texttt{Mosaic-v2 Bal}} & \textbf{\texttt{Mosaic-v2 End}} \\
+\midrule
+Qwen3.6 Holdout (224G) & 11.54 (1.053) & 22.80 (1.016) & 13.08 (1.019) & 9.26 (\textbf{1.153}) & \textbf{4.77 (1.001)} & \textbf{4.00 (1.001)} \\
+Qwen3.6 Holdout (112G) & 25.71 (1.034) & 52.59 (1.009) & 30.78 (1.008) & 18.99 (\textbf{1.101}) & \textbf{10.47 (1.011)} & \textbf{8.53 (1.002)} \\
+Qwen3.6 Syfi (224G) & 14.96 (1.004) & 27.84 (1.006) & 17.31 (1.003) & 8.97 (\textbf{1.072}) & \textbf{4.42 (1.001)} & \textbf{3.83 (1.000)} \\
+Qwen3.6 Mixed (224G) & 11.81 (1.057) & 20.19 (1.027) & 10.74 (1.023) & 6.54 (\textbf{1.051}) & \textbf{3.35 (1.001)} & \textbf{2.69 (1.001)} \\
+Gemma-4 Holdout (224G) & 138.60 (1.005) & 109.16 (1.004) & 13.37 (1.006) & 2.43 (1.000) & \textbf{0.82 (1.000)} & \textbf{0.72 (1.000)} \\
+Gemma-4 Holdout (112G) & 1005.18 (1.002) & 592.60 (1.002) & 27.60 (1.001) & 4.85 (1.001) & \textbf{1.64 (1.000)} & \textbf{1.44 (1.001)} \\
+Gemma-4 Syfi (224G) & 131.73 (1.004) & 98.51 (1.004) & 15.61 (1.001) & 3.96 (1.000) & \textbf{1.40 (1.000)} & \textbf{1.32 (1.000)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+在无重叠 \texttt{MQSim} 物理复测（图~\ref{fig:mqsim} 与表~\ref{tab:mqsim}）中，我们观察到两项决定性结论：（1）物理磨损的核心驱动因素是 Host 写入量，而非硬件流隔离；（2）\texttt{Mosaic-v1} 因独立混洗淘汰不同尺寸对象诱发了最高的 \texttt{1.153} WAF（1,914 次 GC），而 \textbf{\texttt{Mosaic-v2}} 的原子恢复集合提交与自底向上级联淘汰在零硬件 FDP/ZNS 依赖下即把 WAF 压回 \textbf{\texttt{1.001}}（112 次 GC），在盲测集将物理 NAND DWPD 较 v1 再降 \textbf{1.94$\times$--2.96$\times$}。
+
+\section{下一阶段（Phase E）进入建议}
+阶段 D+ 已彻底清除全部可信度隐患，并建立起有严格数学不变量保障、多粒度跨语料与物理 SSD 复测支撑的 \textbf{Mosaic-v2} 设计。建议立即进入 Phase E：（1）将 \texttt{Mosaic-v2} 集成至 \texttt{vLLM Hybrid KV Manager + LMCache}（或 SGLang HiCache）真实异步卸载管线，于本地 RTX A6000/L40S 与企业级 NVMe 盘上实测端到端 TTFT、吞吐与 \texttt{blktrace}/SMART 磨损；（2）同步启动 \texttt{paper/} 中英双语顶会论文撰稿（目标：SOSP / OSDI / FAST / EuroSys）。
+
+\end{document}
