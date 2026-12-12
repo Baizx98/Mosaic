@@ -722,11 +722,23 @@ def run_simulation(
         return True
 
     def _ssd_evict_one_anchor(ts_ns: int, protected_nodes: set[int] | None = None) -> bool:
-        """Evict the LRU SSD anchor not in `protected_nodes` and not pinned by active request."""
+        """Evict the LRU SSD anchor that does not drop any node in `protected_nodes | req_pinned_nodes`."""
         prot = (protected_nodes | req_pinned_nodes) if protected_nodes is not None else req_pinned_nodes
         for a in ssd_anchors:
-            if a not in prot:
-                return ssd_retire_anchor(a, ts_ns, count_as_proactive=False)
+            if a in prot:
+                continue
+            if prot:
+                # Ensure retiring `a` will NOT drop any protected/pinned ancestor whose refcount is 1!
+                blocks_prot = False
+                u = a
+                while u > 0:
+                    if u in prot and ssd_anchor_refcnt.get(u, 0) <= 1:
+                        blocks_prot = True
+                        break
+                    u = node_parent[u]
+                if blocks_prot:
+                    continue
+            return ssd_retire_anchor(a, ts_ns, count_as_proactive=False)
         return False
 
     def ssd_write_key(
@@ -900,9 +912,14 @@ def run_simulation(
             # Anchor-subsumption suppression (Iter2): if a strictly deeper live dirty anchor
             # already covers non-branching `b` under the same root, skip redundant write of `b`!
             if cfg.joint_adaptive_hazard and node_child_cnt[b] <= 1:
-                for b_other in root_dirty_anchors.get(rh, ()):
+                # Prune dead anchors no longer in RAM to keep root_dirty_anchors O(1)
+                cands_rh = root_dirty_anchors.get(rh)
+                if cands_rh and len(cands_rh) > 16:
+                    dead = [x for x in cands_rh if (model.has_linear and (KIND_CKPT, x) not in hbm and (KIND_CKPT, x) not in dram) or (not model.has_linear and model.has_swa and (KIND_SWA, x) not in hbm and (KIND_SWA, x) not in dram)]
+                    for dx in dead:
+                        cands_rh.discard(dx)
+                for b_other in list(cands_rh or ()):
                     if b_other != b and node_depth[b_other] > node_depth[b]:
-                        # Check if `b` is an ancestor of `b_other`
                         u_chk = b_other
                         steps_chk = node_depth[b_other] - node_depth[b]
                         while steps_chk > 0 and u_chk > 0:
@@ -1119,23 +1136,30 @@ def run_simulation(
                 elif not model.has_linear and not model.has_swa:
                     # Pure Full model: every reused/leaf node can be a self-contained anchor
                     try_atomic_persist_recovery_set(v_nid, ts_ns, extra_available=v_key)
-                else:
+                elif node_child_cnt[v_nid] > 0:
                     cands = root_dirty_anchors.get(rh)
                     if cands:
-                        # Check deepest dirty anchor under this root that depends on v_nid
+                        # Prune dead anchors whose EFS already left RAM (keeps set O(1)!)
+                        if len(cands) > 12:
+                            dead = [x for x in cands if (model.has_linear and (KIND_CKPT, x) not in hbm and (KIND_CKPT, x) not in dram) or (not model.has_linear and model.has_swa and (KIND_SWA, x) not in hbm and (KIND_SWA, x) not in dram)]
+                            for dx in dead:
+                                cands.discard(dx)
+                        # Check up to 4 deepest live dirty anchors under this root that depend on v_nid
                         v_d = node_depth[v_nid]
-                        for b in sorted(cands, key=lambda x: node_depth[x], reverse=True):
-                            if node_depth[b] >= v_d:
-                                # Fast upward walk of distance (node_depth[b] - v_d)
-                                u = b
-                                steps = node_depth[b] - v_d
-                                while steps > 0 and u > 0:
-                                    u = node_parent[u]
-                                    steps -= 1
-                                if u == v_nid:
-                                    if not try_atomic_persist_recovery_set(b, ts_ns, extra_available=v_key):
-                                        root_dirty_anchors[rh].discard(b)
-                                    break
+                        deep_cands = [x for x in cands if node_depth[x] > v_d]
+                        if len(deep_cands) > 4:
+                            deep_cands.sort(key=lambda x: node_depth[x], reverse=True)
+                            deep_cands = deep_cands[:4]
+                        for b in deep_cands:
+                            u = b
+                            steps = node_depth[b] - v_d
+                            while steps > 0 and u > 0:
+                                u = node_parent[u]
+                                steps -= 1
+                            if u == v_nid:
+                                if not try_atomic_persist_recovery_set(b, ts_ns, extra_available=v_key):
+                                    cands.discard(b)
+                                break
             return
 
         # Non-joint-v2 path
